@@ -1,0 +1,116 @@
+name: Parallelized Secure Pipeline
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  # 1. Gitleaks Scan (Secret Detection)
+  gitleaks:
+    name: Secret Detection (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # Full history required for Gitleaks to scan past commits
+
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          format: json
+          report-path: gitleaks-report.json
+
+      - name: Upload Gitleaks Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitleaks-report
+          path: gitleaks-report.json
+
+  # 2. Trivy Filesystem Scan (SCA)
+  trivy-fs:
+    name: FS Scan (Trivy)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Run Trivy FS Scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          format: 'json'
+          output: 'trivy-fs-report.json'
+          exit-code: '1' # Fail the build on finding a vulnerability
+          severity: 'CRITICAL' # Challenge: Fail ONLY on CRITICAL vulnerabilities
+
+      - name: Upload Trivy FS Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-fs-report
+          path: trivy-fs-report.json
+
+  # 3. Trivy Image Scan
+  trivy-image:
+    name: Image Scan (Trivy)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Build Docker Image
+        # Assumes a Dockerfile is present in your repo.
+        run: docker build -t my-app-image:latest .
+
+      - name: Run Trivy Image Scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: 'my-app-image:latest'
+          format: 'json'
+          output: 'trivy-image-report.json'
+          exit-code: '1'
+          severity: 'CRITICAL'
+
+      - name: Upload Trivy Image Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-image-report
+          path: trivy-image-report.json
+
+  # 4. Syft SBOM Generation & Grype Scan
+  sbom-syft-grype:
+    name: SBOM & Analysis (Syft + Grype)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Generate SBOM with Syft
+        uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: syft-sbom.json
+
+      - name: Install Grype & Analyze SBOM
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/anchore/grype/main/install.sh | sh -s -- -b /usr/local/bin
+          grype sbom:syft-sbom.json -o json --file grype-report.json --fail-on critical
+
+      - name: Upload SBOM and Grype Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-and-grype-reports
+          path: |
+            syft-sbom.json
+            grype-report.json
